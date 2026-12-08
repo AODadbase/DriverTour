@@ -1,7 +1,7 @@
 """端到端运行：重放 GPX → 刷新周边地标 → Agent 图 → 打印讲解词，决策写入 logs/run.jsonl。
 
-每个 ping 都用 select_landmark 做一次纯计算预检，只有选出新地标、且上一段讲解已播完（按行驶时间）
-才调用 Agent 图，避免每个 ping 都调用 LLM。
+Week 3：每个 ping 由 Scout 给出排序后的候选，调度器（app/harness/scheduler.py）决定讲不讲、讲哪个、
+讲到哪一档；只有被准入的候选才调用 Agent 图（从 researcher 开始），并受 prep_budget 截止时间约束。
 
 用法：
     python -m scripts.run_tour
@@ -17,17 +17,16 @@ from typing import Dict, List
 import httpx
 
 from app.agents.decision_log import DecisionLog
-from app.agents.graph import build_graph, run_graph
+from app.agents.graph import build_graph
 from app.agents.llm import make_deepseek_llm
 from app.agents.researcher import WikipediaClient
-from app.agents.scout import select_landmark
-from app.agents.state import Landmark, TourState
+from app.agents.state import Landmark
 from app.config import get_settings
-from app.geo.bearing import HeadingTracker
+from app.harness.models import HarnessConfig
+from app.harness.pipeline import make_graph_narrator, run_pipeline
 from app.models.schemas import GPSPoint
 from app.services.gpx_parser import parse_gpx_file
 from app.services.poi_client import MapboxPOIClient, POIClientError
-from app.services.replayer import replay
 
 
 async def refresh_landmarks(
@@ -52,19 +51,22 @@ async def main(args: argparse.Namespace) -> None:
         raise SystemExit("MAPBOX_ACCESS_TOKEN 未配置")
     llm = make_deepseek_llm(settings)
     categories = [c.strip() for c in (args.categories or settings.landmark_categories).split(",") if c.strip()]
+    cfg = HarnessConfig(prep_budget_s=args.prep_budget)
 
     track = parse_gpx_file(args.gpx, track_id="tour")
     log = DecisionLog(args.log)
     print(f"Track '{track.name}': {len(track.points)} points, {track.total_distance_m:.0f} m")
-    print(f"Categories: {', '.join(categories)}\n")
+    print(f"Categories: {', '.join(categories)}   prep budget: {cfg.prep_budget_s}s\n")
 
-    tracker = HeadingTracker()
     pool: Dict[str, Landmark] = {}
-    narrated_ids: List[str] = []
-    skipped_ids: List[str] = []
-    scripts = []
-    last_refresh_m = None
-    busy_until = 0.0  # 上一段讲解播完的行驶时间（秒）
+    last_refresh_m = [None]
+
+    def show(n: dict) -> None:
+        s = n["script"]
+        print(f"\n[{n['start']:6.1f}s–{n['end']:6.1f}s] ▶ {n['tier'].upper():<9} {n['landmark']}  "
+              f"({s['word_count']} words, {s['est_seconds']}s / budget {s['window_s']}s, must end by {n['must_end_by']}s)")
+        print(f"    {s['text']}")
+        print(f"    source: {s['source_url']}")
 
     async with httpx.AsyncClient(timeout=settings.http_timeout_s) as http:
         poi_client = MapboxPOIClient(
@@ -73,52 +75,24 @@ async def main(args: argparse.Namespace) -> None:
             base_url=settings.mapbox_base_url,
             limit=settings.poi_limit,
         )
-        graph = build_graph(llm, WikipediaClient(http, settings.wikipedia_user_agent), log)
+        graph = build_graph(llm, WikipediaClient(http, settings.wikipedia_user_agent), log, with_scout=False)
 
-        async for rp in replay(track, speed=args.speed):
-            t_drive = rp.offset_s * args.speed  # 还原为真实行驶时间
-            log.t_sim = round(t_drive, 1)
-            tracker.update(rp.point)
-
-            if last_refresh_m is None or rp.cumulative_distance_m - last_refresh_m >= args.refresh_m:
-                last_refresh_m = rp.cumulative_distance_m
+        async def landmarks_for(rp) -> List[Landmark]:
+            if last_refresh_m[0] is None or rp.cumulative_distance_m - last_refresh_m[0] >= args.refresh_m:
+                last_refresh_m[0] = rp.cumulative_distance_m
                 before = len(pool)
                 await refresh_landmarks(poi_client, rp.point, args.radius, categories, pool)
-                print(f"[{t_drive:6.1f}s] #{rp.index:<3} 刷新地标：新增 {len(pool) - before}，候选池 {len(pool)}")
+                print(f"#{rp.index:<3} 刷新地标：新增 {len(pool) - before}，候选池 {len(pool)}")
+            return list(pool.values())
 
-            state = TourState(
-                position=rp.point,
-                heading=tracker.heading,
-                speed_mps=tracker.speed_mps,
-                candidates=list(pool.values()),
-                narrated_ids=narrated_ids,
-                skipped_ids=skipped_ids,
-            )
-            if t_drive < busy_until or select_landmark(state, log) is None:
-                continue
-
-            final = await run_graph(graph, state)
-            narrated_ids, skipped_ids = final.narrated_ids, final.skipped_ids
-            if final.script is None:
-                print(f"[{t_drive:6.1f}s] #{rp.index:<3} 跳过 {final.selected.name}（原因见日志）")
-                continue
-
-            s = final.script
-            busy_until = t_drive + s.est_seconds
-            scripts.append({
-                "t_drive": round(t_drive, 1),
-                "landmark": final.selected.name,
-                "script": s.model_dump(),
-                "facts": final.research.facts,
-            })
-            print(f"\n[{t_drive:6.1f}s] #{rp.index:<3} ▶ {final.selected.name}  "
-                  f"({s.word_count} words, {s.est_seconds}s / window {s.window_s}s)")
-            print(f"    {s.text}")
-            print(f"    source: {s.source_url}\n")
+        result = await run_pipeline(track, landmarks_for, make_graph_narrator(graph, log), log, cfg,
+                                    speed=args.speed, on_narration=show)
 
     out = Path(args.log).with_name("scripts.json")
-    out.write_text(json.dumps(scripts, ensure_ascii=False, indent=2), encoding="utf-8")
-    print(f"\n完成：{len(scripts)} 段讲解，跳过 {len(skipped_ids)} 个地标。日志 {args.log}，讲解词 {out}")
+    out.write_text(json.dumps(result.narrations, ensure_ascii=False, indent=2), encoding="utf-8")
+    print("\nAudit:")
+    print(json.dumps(result.summary, ensure_ascii=False, indent=2))
+    print(f"\n完成：{len(result.narrations)} 段讲解。日志 {args.log}，讲解词 {out}")
 
 
 if __name__ == "__main__":
@@ -128,5 +102,7 @@ if __name__ == "__main__":
     parser.add_argument("--refresh-m", type=float, default=400.0, help="每行驶多少米刷新一次地标")
     parser.add_argument("--radius", type=int, default=600, help="地标查询半径（米）")
     parser.add_argument("--categories", default=None, help="逗号分隔的 Mapbox 分类，默认 LANDMARK_CATEGORIES")
+    parser.add_argument("--prep-budget", type=float, default=HarnessConfig().prep_budget_s,
+                        help="检索 + 写稿 + 核验的截止时间（秒）")
     parser.add_argument("--log", default="logs/run.jsonl")
     asyncio.run(main(parser.parse_args()))
