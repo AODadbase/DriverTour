@@ -4,7 +4,9 @@
 """
 
 import time
-from typing import Any, Dict, List
+from typing import Any, Dict, List, Optional
+
+from langchain_core.runnables import RunnableConfig
 
 from pydantic import BaseModel, Field
 
@@ -12,6 +14,7 @@ from app.agents.decision_log import DecisionLog
 from app.agents.llm import LLMError, StructuredLLM
 from app.agents.state import Research, Script, TourState
 from app.agents.writer import MAX_WRITE_ATTEMPTS
+from app.harness.deadline import DeadlineExceeded, deadline_from_config, run_with
 
 SYSTEM_PROMPT = """You are a strict fact checker. For each numbered sentence, decide whether EVERYTHING it states
 is supported by the cited facts. Rephrasing is fine. Any added detail (a date, number, name, place, cause,
@@ -52,14 +55,20 @@ def unsupported_sentences(result: CheckResult, script: Script) -> List[str]:
 
 
 def make_checker_node(llm: StructuredLLM, log: DecisionLog):
-    async def checker(state: TourState) -> Dict[str, Any]:
+    async def checker(state: TourState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
         lm, research, script = state.selected, state.research, state.script
         base = {"landmark_id": lm.id, "landmark": lm.name, "attempt": state.write_attempts}
 
         start = time.perf_counter()
         try:
-            result = await llm(CheckResult, SYSTEM_PROMPT, build_user_prompt(research, script))
+            result = await run_with(deadline_from_config(config),
+                                    llm(CheckResult, SYSTEM_PROMPT, build_user_prompt(research, script)))
             problems = unsupported_sentences(result, script)
+        except DeadlineExceeded as e:
+            # 没核验完的稿子不能播；时间已用完，也不再重写
+            log.log("checker", "skip", "deadline_exceeded", latency_ms=(time.perf_counter() - start) * 1000,
+                    detail=str(e), **base)
+            return {"script": None, "feedback": None}
         except LLMError as e:
             problems = [f"checker error: {e}"]
         latency = (time.perf_counter() - start) * 1000

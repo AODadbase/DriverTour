@@ -94,3 +94,44 @@ def test_checker_fails_twice_drops_script():
     assert final.narrated_ids == []
     assert final.skipped_ids == ["a"]
     assert reasons(log)[-1] == ("checker", "failed_check")
+
+
+# ---------------------------------------------------------------- Week 3：从 researcher 开始 + 截止时间
+
+from app.harness.deadline import Deadline  # noqa: E402
+
+
+def run_from_researcher(llm, s, deadline=None):
+    log = DecisionLog()
+
+    async def go():
+        async with httpx.AsyncClient() as http:
+            graph = build_graph(llm, WikipediaClient(http, user_agent="test"), log, with_scout=False)
+            return await run_graph(graph, s, deadline)
+
+    return asyncio.run(go()), log
+
+
+@respx.mock
+def test_scheduler_entry_skips_scout_and_uses_tier():
+    mock_wiki()
+    s = state([LM], selected=LM, tier="highlight", budget_s=7.0)
+    final, log = run_from_researcher(FakeLLM(ScriptDraft=[GOOD], CheckResult=[PASS]), s, Deadline.after(5.0))
+    assert final.script.tier == "highlight"
+    assert [r["node"] for r in log.records] == ["researcher", "writer", "checker"]
+
+
+class SlowCheckLLM(FakeLLM):
+    async def __call__(self, schema, system, user):
+        if schema.__name__ == "CheckResult":
+            await asyncio.sleep(1.0)
+        return await super().__call__(schema, system, user)
+
+
+@respx.mock
+def test_deadline_exceeded_in_checker_drops_script():
+    mock_wiki()
+    s = state([LM], selected=LM, tier="full", budget_s=20.0)
+    final, log = run_from_researcher(SlowCheckLLM(ScriptDraft=[GOOD], CheckResult=[PASS]), s, Deadline.after(0.2))
+    assert final.script is None
+    assert reasons(log)[-1] == ("checker", "deadline_exceeded")

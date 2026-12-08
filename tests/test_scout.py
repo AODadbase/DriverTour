@@ -61,3 +61,35 @@ def test_rejections_logged_only_on_change():
 )
 def test_arrival_window(dist, speed, expected):
     assert arrival_window_s(dist, speed) == pytest.approx(expected)
+
+
+# ---------------------------------------------------------------- Week 3：候选生成
+
+from app.agents.scout import priority_score, propose_candidates  # noqa: E402
+
+
+def test_propose_ranks_by_priority_and_keeps_close_ones():
+    museum = landmark("museum", dlat=0.004)  # 约 444 m
+    museum.category = "museum"
+    park = landmark("park", dlat=0.002)
+    park.category = "park"
+    close = landmark("close", dlat=0.0005)  # 约 55 m：Week 2 会判 too_close，Week 3 交给调度器
+    s = state([park, museum, close, landmark("behind", dlat=-0.002)])
+    props = propose_candidates(s, now=12.0)
+    assert [c.id for c in props] == ["museum", "close", "park"]
+    assert [c.rank for c in props] == [1, 2, 3]
+    assert props[0].proposed_at == 12.0
+    by_id = {c.id: c for c in props}
+    assert by_id["close"].time_to_pass_s == pytest.approx(5.6, abs=0.1)
+    assert by_id["museum"].time_to_pass_s == pytest.approx(44.5, abs=0.2)
+
+
+def test_propose_excludes_closed_ids():
+    s = state([landmark("a"), landmark("b", dlat=0.003)], narrated_ids=["a"])
+    assert [c.id for c in propose_candidates(s, now=0.0)] == ["b"]
+
+
+def test_priority_prefers_category_then_distance():
+    assert priority_score("museum", 300, 0) > priority_score("park", 300, 0)
+    assert priority_score("park", 100, 0) > priority_score("park", 500, 0)
+    assert 0.0 <= priority_score(None, 600, 60) <= priority_score("museum", 0, 0) <= 1.0

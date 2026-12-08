@@ -1,4 +1,5 @@
-"""Agent 之间共享的状态。字段与 docs/week-2-design.md 第 4 节逐一对应，改动时两边同步。"""
+"""Agent 之间共享的状态。字段与 docs/week-3-design.md 第 4.4 节（Week 2 字段见 week-2-design.md 第 4 节）
+逐一对应，改动时两边同步。"""
 
 from typing import List, Optional
 
@@ -29,7 +30,8 @@ class Script(BaseModel):
     est_seconds: float
     source_url: str  # 从 Research 复制，不由 LLM 生成
     citations: List[Citation]
-    window_s: float  # 生成时距离到达的秒数
+    window_s: float  # 时长上限：调度器给的 budget_s（Week 2 路径下为到达窗口）
+    tier: str = "full"  # Week 3：full / highlight
 
 
 class TourState(BaseModel):
@@ -44,3 +46,5 @@ class TourState(BaseModel):
     skipped_ids: List[str] = []
     feedback: Optional[str] = None
     write_attempts: int = 0
+    tier: Optional[str] = None  # Week 3：调度器准入的档位；None = Week 2 行为
+    budget_s: Optional[float] = None  # Week 3：讲话时长上限（秒）

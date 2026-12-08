@@ -60,11 +60,31 @@ python -m scripts.run_tour                 # 默认几乎不等待；--speed 20 
 - `logs/run.jsonl`：每个决策一行（选中、behind、no_source、written、passed_check……），用于事后解释
 - `logs/scripts.json`：全部讲解，以及每句对应的事实编号和原文事实
 
+## Week 3：讲解调度器（Narration Scheduler）
+
+设计见 [docs/week-3-design.md](docs/week-3-design.md)。核心原则：**模型负责提议，代码负责裁决**。Scout 给出排好序的候选，
+`app/harness/scheduler.py` 用确定性代码决定讲不讲、讲哪个、讲到哪一档（FULL 15–20 s / HIGHLIGHT 5–7 s / SILENCE），
+只有被准入的候选才调用 LLM，并且受 `prep_budget` 截止时间约束。
+
+```bash
+python -m scripts.run_tour                       # 真实运行：Mapbox + Wikipedia + DeepSeek，写 logs/run.jsonl
+python -m scripts.run_tour --prep-budget 10      # 放宽检索 + 写稿 + 核验的截止时间
+python -m scripts.replay_scheduler               # 离线重放：合成地标 + 桩 narrator，不需要任何 key
+```
+
+- 每条调度决策一行日志（`node = "scheduler"`）：`admitted` / `deferred` / `degraded_to_tier` / `suppressed_cooldown` /
+  `suppressed_airtime` / `dropped_expired` / `spoken` / `released` / `cancelled_deadline` / `cancelled_overrun`
+- 运行结束写一条 `node = "harness", reason = "audit"`：用真实轨迹检查是否有讲解在经过地标后才结束（`overruns`）、
+  最大 airtime 占比、最小安静间隔、每个候选是否恰好出队一次（`unaccounted`）
+- `logs/dry_run.jsonl` 是离线重放的示例日志（地标是合成的，见 `data/fixtures/synthetic_landmarks.json`）
+
 ## 测试
 
 ```bash
 pytest
 ```
+
+调度器测试（`tests/test_scheduler.py`）用固定的合成事件序列，零 LLM 调用、零网络。
 
 Mapbox 调用全部走 mock（`respx` / 依赖注入），测试不需要 Token，也不消耗额度。
 
@@ -81,8 +101,18 @@ app/
 │   ├── replayer.py      # 轨迹重放（sync / async generator）+ 查询点选择策略
 │   ├── poi_client.py    # Mapbox Search Box API 封装（lng,lat 转换只在此处发生）
 │   └── track_store.py   # 内存轨迹存储
+├── geo/bearing.py       # Week 2：方位角、是否在前方、航向估计
+├── agents/              # Week 2：Scout / Researcher / Writer / Checker + LangGraph
+├── harness/             # Week 3：调度器
+│   ├── models.py        # Candidate / NarrationTier / ScheduleDecision / Admission / Utterance / HarnessConfig
+│   ├── deadline.py      # 经过时间估计；Deadline 与子截止时间传播
+│   ├── scheduler.py     # 准入控制、降级阶梯、单通道仲裁 + TTL 队列、airtime 与冷却
+│   ├── audit.py         # 事后审计（真实经过时间、占比、出队账目）
+│   └── pipeline.py      # 主循环：重放 → Scout → 调度器 → 讲解
 └── api/routes.py        # REST 路由
 scripts/demo_replay.py   # 命令行实时重放 Demo
+scripts/run_tour.py      # 端到端讲解（真实 API）
+scripts/replay_scheduler.py  # 调度器离线重放
 data/sample.gpx          # 示例轨迹
 tests/
 ```

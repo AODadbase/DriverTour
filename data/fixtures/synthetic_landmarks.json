@@ -1,0 +1,75 @@
+{
+  "_note": "SYNTHETIC landmarks for the offline scheduler replay (scripts/replay_scheduler.py). Names and positions are made up and placed along data/sample.gpx; they are NOT real places. Real runs use Mapbox (scripts/run_tour.py).",
+  "landmarks": [
+    {
+      "id": "syn-museum-a",
+      "name": "Synthetic Museum A",
+      "category": "museum",
+      "lat": 40.1168,
+      "lng": -88.238
+    },
+    {
+      "id": "syn-theatre-b",
+      "name": "Synthetic Theatre B",
+      "category": "theatre",
+      "lat": 40.116,
+      "lng": -88.235
+    },
+    {
+      "id": "syn-park-c",
+      "name": "Synthetic Park C",
+      "category": "park",
+      "lat": 40.1169,
+      "lng": -88.2318
+    },
+    {
+      "id": "syn-historic-d",
+      "name": "Synthetic Historic Site D",
+      "category": "historic_site",
+      "lat": 40.113,
+      "lng": -88.2284
+    },
+    {
+      "id": "syn-monument-e",
+      "name": "Synthetic Monument E",
+      "category": "monument",
+      "lat": 40.1105,
+      "lng": -88.2262
+    },
+    {
+      "id": "syn-university-f",
+      "name": "Synthetic University F",
+      "category": "university",
+      "lat": 40.1107,
+      "lng": -88.219
+    },
+    {
+      "id": "syn-church-g",
+      "name": "Synthetic Church G",
+      "category": "place_of_worship",
+      "lat": 40.1097,
+      "lng": -88.217
+    },
+    {
+      "id": "syn-museum-h",
+      "name": "Synthetic Museum H",
+      "category": "museum",
+      "lat": 40.1106,
+      "lng": -88.2135
+    },
+    {
+      "id": "syn-park-i",
+      "name": "Synthetic Park I",
+      "category": "park",
+      "lat": 40.1099,
+      "lng": -88.2105
+    },
+    {
+      "id": "syn-cafe-j",
+      "name": "Synthetic Cafe J",
+      "category": "cafe",
+      "lat": 40.1105,
+      "lng": -88.216
+    }
+  ]
+}
