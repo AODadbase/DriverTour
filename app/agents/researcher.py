@@ -14,10 +14,14 @@ from typing import Any, Dict, List, Optional, Tuple
 from urllib.parse import quote
 
 import httpx
+from langchain_core.runnables import RunnableConfig
 
 from app.agents.decision_log import DecisionLog
 from app.agents.state import Landmark, Research, TourState
+from app.harness.deadline import DeadlineExceeded, deadline_from_config, run_with
 from app.services.geo import haversine_m
+
+RESEARCHER_DEADLINE_SHARE = 0.4  # 检索用剩余时间的 40%，其余留给写稿与核验
 
 GEOSEARCH_RADIUS_M = 500
 MAX_MATCH_DISTANCE_M = 300.0
@@ -160,11 +164,16 @@ async def research_landmark(client: WikipediaClient, lm: Landmark) -> Tuple[Rese
 
 
 def make_researcher_node(client: WikipediaClient, log: DecisionLog):
-    async def researcher(state: TourState) -> Dict[str, Any]:
+    async def researcher(state: TourState, config: Optional[RunnableConfig] = None) -> Dict[str, Any]:
         lm = state.selected
         start = time.perf_counter()
         try:
-            research, detail = await research_landmark(client, lm)
+            research, detail = await run_with(deadline_from_config(config), research_landmark(client, lm),
+                                              share=RESEARCHER_DEADLINE_SHARE)
+        except DeadlineExceeded as e:
+            log.log("researcher", "skip", "deadline_exceeded", landmark_id=lm.id, landmark=lm.name,
+                    latency_ms=(time.perf_counter() - start) * 1000, detail=str(e))
+            return {"research": None}
         except NoSource as e:
             log.log(
                 "researcher", "skip", "no_source", landmark_id=lm.id, landmark=lm.name,

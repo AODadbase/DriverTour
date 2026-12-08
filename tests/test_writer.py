@@ -63,3 +63,44 @@ def test_too_long_first_sentence_is_skipped():
     update, log = run_writer(FakeLLM(ScriptDraft=[draft((long_sentence, [1]))]))
     assert update["script"] is None
     assert log.records[-1]["reason"] == "too_long"
+
+
+# ---------------------------------------------------------------- Week 3：分档
+
+
+def test_highlight_tier_uses_one_sentence_prompt_and_keeps_one_sentence():
+    llm = FakeLLM(ScriptDraft=[draft(("This is an art museum.", [1]), ("It opened in 1950.", [2]))])
+    update, _ = run_writer(llm, tier="highlight", budget_s=7.0)
+    script = update["script"]
+    assert script.tier == "highlight"
+    assert script.text == "This is an art museum."
+    assert script.window_s == 7.0
+    assert "exactly ONE short sentence" in llm.calls[0][1]
+    assert "at most 17 words" in llm.calls[0][1]  # floor(7 × 2.5)
+
+
+def test_full_tier_budget_overrides_arrival_window():
+    long = " ".join(["word"] * 40) + "."
+    llm = FakeLLM(ScriptDraft=[draft(("This is an art museum.", [1]), (long, [2]))])
+    update, _ = run_writer(llm, tier="full", budget_s=15.0)  # 37 词上限，第二句被删
+    script = update["script"]
+    assert script.tier == "full" and script.text == "This is an art museum."
+    assert script.est_seconds <= 15.0
+    assert "Aim for 2 to 4 sentences" in llm.calls[0][1]
+
+
+def test_writer_deadline_exceeded_gives_up_without_retry():
+    from app.harness.deadline import Deadline
+
+    class SlowLLM:
+        calls = []
+
+        async def __call__(self, schema, system, user):
+            await asyncio.sleep(1.0)
+
+    log = DecisionLog()
+    s = state([LM], selected=LM, research=RESEARCH, tier="full", budget_s=20.0)
+    config = {"configurable": {"deadline": Deadline.after(0.05)}}
+    update = asyncio.run(make_writer_node(SlowLLM(), log)(s, config))
+    assert update["script"] is None and update["feedback"] is None
+    assert log.records[-1]["reason"] == "deadline_exceeded"
